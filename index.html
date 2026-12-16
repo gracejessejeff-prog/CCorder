@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>希希統計表</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;padding:16px;background:#f0f1f5;font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",sans-serif;color:#333}
+  .card{max-width:620px;margin:0 auto;background:#fff;border-radius:14px;padding:18px;box-shadow:0 2px 10px rgba(0,0,0,.08)}
+  h1{margin:0 0 14px;text-align:center;font-size:20px;color:#6a45b8}
+  h2{margin:20px 0 8px;font-size:16px}
+  textarea#src{width:100%;height:170px;padding:10px;border:1px solid #ccc;border-radius:8px;font-size:16px;resize:vertical}
+  .opts{display:flex;gap:8px;margin:10px 0}
+  .opts>div{flex:1}
+  .opts label{display:block;font-size:12px;color:#777;margin-bottom:3px}
+  .opts input,.opts select{width:100%;padding:9px;border:1px solid #ccc;border-radius:8px;font-size:16px;background:#fff}
+  .btns{display:flex;gap:8px}
+  button{border:0;border-radius:8px;font-size:15px;cursor:pointer}
+  .btns button{flex:1;padding:13px;color:#fff;background:#6a45b8;font-weight:600}
+  .btns button.gray{background:#6c757d;flex:.6}
+  .box{white-space:pre-wrap;word-break:break-all;background:#f7f8f8;border:1px solid #ddd;border-radius:8px;padding:12px;font-size:16px;line-height:1.6}
+  .copy{width:100%;margin-top:8px;padding:12px;background:#e9eaee;color:#2f7de1;font-weight:600}
+  .copy.main{background:#6a45b8;color:#fff}
+  .warn{margin-top:14px;padding:10px 12px;background:#fff6e0;border:1px solid #f0d28a;border-radius:8px;font-size:14px}
+  .warn ul{margin:6px 0 0;padding-left:18px}
+  .note{margin-top:14px;padding:8px 12px;background:#eef3ff;border-radius:8px;font-size:14px;color:#3a5bb0}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+  th,td{border:1px solid #ddd;padding:5px 6px;text-align:left;vertical-align:top;word-break:break-all}
+  th{background:#f0eaff;white-space:nowrap}
+  .tw{overflow-x:auto}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>希希統計表</h1>
+  <textarea id="src" placeholder="貼上結單文字（希希代抽／希希代購）"></textarea>
+  <div class="opts">
+    <div><label>日期（留空＝自動判斷）</label><input id="dateIn" placeholder="例如 12/5"></div>
+    <div><label>類型</label>
+      <select id="mode"><option value="auto">自動判斷</option><option value="draw">代抽</option><option value="buy">代購</option></select>
+    </div>
+  </div>
+  <div class="btns"><button id="go">立即統計</button><button id="clear" class="gray">清空</button></div>
+  <div id="out"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const NUM = {zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9};
+const store = {};
+
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function today(){const d=new Date();return (d.getMonth()+1)+'/'+d.getDate();}
+
+/* LINE 特殊字轉換：(a)→A、(one)(five)→15、(s)-特賞→特賞、全形驚嘆號 */
+function normalize(s){
+  s = s.replace(/（/g,'(').replace(/）/g,')');
+  s = s.replace(/\(s\)\s*-?\s*特賞/gi,'特賞');
+  s = s.replace(/(?:\((?:zero|one|two|three|four|five|six|seven|eight|nine)\))+/gi,
+        m => m.replace(/\((\w+)\)/g,(_,w)=>NUM[w.toLowerCase()]));
+  s = s.replace(/\(([a-zA-Z])\)/g,(_,c)=>c.toUpperCase());
+  s = s.replace(/！/g,'!');
+  s = s.replace(/L最後賞!?/g,'L最後賞!');
+  return s;
+}
+
+/* 以頓號、點、逗號、加號、空白切開，但括號內不切 */
+function splitTop(str){
+  const out=[]; let depth=0, cur='';
+  for(const ch of str){
+    if(ch==='(') depth++;
+    else if(ch===')') depth=Math.max(0,depth-1);
+    if(depth===0 && /[、，,.．+＋\s]/.test(ch)){ if(cur) out.push(cur); cur=''; }
+    else cur+=ch;
+  }
+  if(cur) out.push(cur);
+  return out;
+}
+
+/* 單價：1抽275、1抽(two)(six)(zero)、特價1抽180 */
+function parsePrice(line){
+  const m=line.match(/1\s*抽\s*((?:\((?:zero|one|two|three|four|five|six|seven|eight|nine|\d)\)|\d)+)/i);
+  if(!m) return null;
+  const digits=normalize(m[1]).replace(/[()]/g,'');
+  return /^\d+$/.test(digits)?+digits:null;
+}
+
+/* ---------- 獎項彙整 ---------- */
+function newAgg(){return {nums:new Map(),letters:new Map(),others:new Map(),tedian:0,last:0};}
+function letterRec(agg,L){
+  if(!agg.letters.has(L)) agg.letters.set(L,{plain:0,styles:new Map(),lits:new Map()});
+  return agg.letters.get(L);
+}
+function bump(map,k,n){map.set(k,(map.get(k)||0)+n);}
+
+function addToken(agg,t){
+  const m=t.match(/^(.+?)(?:\*(\d+))?(?:\(([^()]*)\))?$/);
+  if(!m) return 0;
+  const base=m[1], n=m[2]?+m[2]:1, br=m[3];
+  if(base==='L最後'){bump(agg.others,base,n);return 0;}
+  if(/最後賞/.test(base)){agg.last+=n;return 0;}
+  if(base==='特典'){agg.tedian+=n;return 0;}
+  if(/^\d+$/.test(base)){bump(agg.nums,+base,n);return n;}
+  if(/^[A-Za-z]$/.test(base)){
+    const r=letterRec(agg,base.toUpperCase());
+    let used=false;
+    if(br){
+      const parts=br.split(/[+.]/).filter(Boolean);
+      const ok=parts.length&&parts.every(p=>/^\d+(\*\d+)?$/.test(p));
+      if(ok){
+        let sum=0;
+        parts.forEach(p=>{const [s,c]=p.split('*');const k=+c||1;bump(r.styles,+s,k);sum+=k;});
+        if(n>sum) r.plain+=n-sum;
+        used=true;
+      }
+    }
+    if(!used) r.plain+=n;
+    return n;
+  }
+  let mm=base.match(/^([A-Za-z])-(\d+)$/);
+  if(mm){bump(letterRec(agg,mm[1].toUpperCase()).styles,+mm[2],n);return n;}
+  mm=base.match(/^([A-Za-z])-.+/);
+  if(mm){bump(letterRec(agg,mm[1].toUpperCase()).lits,base.replace(/^[a-z]/,c=>c.toUpperCase()),n);return n;}
+  bump(agg.others,base,n);
+  return n;
+}
+
+function fmt(agg){
+  const parts=[];
+  [...agg.nums.keys()].sort((a,b)=>a-b).forEach(k=>{
+    const c=agg.nums.get(k); parts.push(c>1?`${k}*${c}`:`${k}`);
+  });
+  [...agg.letters.keys()].sort().forEach(L=>{
+    const r=agg.letters.get(L);
+    const sc=[...r.styles.values()].reduce((a,b)=>a+b,0);
+    const total=r.plain+sc;
+    if(total>0){
+      if(r.styles.size===0){
+        parts.push(r.plain>1?`${L}*${r.plain}`:L);
+      }else if(total===1&&r.plain===0){
+        parts.push(`${L}-${[...r.styles.keys()][0]}`);
+      }else{
+        const seg=[];
+        if(r.plain) seg.push(`${L}*${r.plain}`);
+        [...r.styles.keys()].sort((a,b)=>a-b).forEach(s=>seg.push(`${s}*${r.styles.get(s)}`));
+        parts.push(`${L}*${total}(${seg.join('+')})`);
+      }
+    }
+    r.lits.forEach((c,k)=>parts.push(c>1?`${k}*${c}`:k));
+  });
+  agg.others.forEach((c,k)=>parts.push(c>1?`${k}*${c}`:k));
+  if(agg.tedian) parts.push(`特典*${agg.tedian}`);
+  if(agg.last) parts.push(agg.last>1?`L最後賞!*${agg.last}`:'L最後賞!');
+  return parts.join('、');
+}
+
+/* ---------- 代抽 ---------- */
+function drawTitle(lines){
+  const i=lines.findIndex(l=>l.includes('代抽'));
+  if(i<0) return {name:'',date:''};
+  const l=lines[i], p=l.indexOf('代抽');
+  const dm=l.slice(0,p).match(/(\d{1,2})\/(\d{1,2})/);
+  let name=l.slice(p+2).replace(/^[-－—:：\s]+/,'').trim();
+  if(!name){
+    const skip=/^(國際運費|\d+抽|@|📢|#|-{2,}|各車|遊戲方式|最後賞|第.{1,3}[車套箱輪回]|[A-Z]賞|終了)/;
+    const col=[];
+    for(let j=i+1;j<lines.length&&col.length<3;j++){
+      const t=lines[j].trim();
+      if(!t){ if(col.length) break; else continue; }
+      if(skip.test(t)||/台幣/.test(t)){ if(col.length) break; else continue; }
+      col.push(t);
+    }
+    name=col.join(' ');
+  }
+  return {name,date:dm?dm[1]+'/'+dm[2]:''};
+}
+
+function runDraw(lines,ov){
+  const t=drawTitle(lines);
+  const date=ov||t.date||today();
+  const dateNote=(!ov&&!t.date)?`標題沒有日期，先用今天（${date}），可在上方「日期」欄修改`:'';
+  const idText='希希現地代抽'+(t.name?' '+t.name:'');
+  const headerPrice=lines.map(parsePrice).find(x=>x!=null);
+  let price=headerPrice==null?null:headerPrice;
+  const people=new Map(), total=newAgg(), warns=[];
+  let draws=0, noPrice=false;
+  lines.forEach(raw=>{
+    const at=raw.indexOf('@');
+    if(at<0){
+      const p=parsePrice(raw);
+      if(p!=null) price=p;
+      return;
+    }
+    const line=raw.slice(at).trim();
+    const m=line.match(/^@(.+?)\s*\+\s*(\d+)\s*\/(.*)$/);
+    if(!m){ if(/\+\s*\d+/.test(line)) warns.push('無法判讀：'+line); return; }
+    const name=m[1].trim(), n=+m[2];
+    let detail=normalize(m[3]);
+    detail=detail.replace(/\([^()]*(?:收款|付款)[^()]*\)/g,'').replace(/已?先?(?:收款|付款)/g,'');
+    const toks=splitTop(detail).filter(x=>!x.startsWith('(')&&!x.startsWith(')'));
+    const key=name+'|'+(price==null?'':price);
+    let p=people.get(key); if(!p){p={name,price,agg:newAgg(),n:0};people.set(key,p);}
+    p.n+=n;
+    let cnt=0;
+    toks.forEach(tk=>{cnt+=addToken(p.agg,tk); addToken(total,tk);});
+    if(cnt!==n) warns.push(`@${name} +${n}，但獎項合計 ${cnt}`);
+    if(price==null) noPrice=true;
+    draws+=n;
+  });
+  if(noPrice) warns.push('找不到單價（標題沒有「1抽○○○」），單價和總價先留空');
+  const rows=[...people.values()].map(p=>[date,p.name,idText,fmt(p.agg),p.price==null?'':p.price,p.n,p.price==null?'':p.price*p.n]);
+  const result=`${idText}\n成果發表：\n總抽數：${draws}\n總獎項：${fmt(total)}`;
+  return {rows,result,warns,dateNote};
+}
+
+/* ---------- 代購 ---------- */
+function cleanProduct(s){
+  return s.split(/[$＄]/)[0].replace(/[\/／]\s*\d.*$/,'').trim();
+}
+function priceOf(s){
+  const m=s.match(/[$＄]\s*(\d+)/);
+  return m?+m[1]:null;
+}
+const PAID=/[（(][^()（）]*(?:收款|付款)[^()（）]*[）)]|已?先?(?:收款|付款)/g;
+function secClean(s){return s.replace(/[（(][^)）]*[)）]/g,'').replace(/系列\s*$/,'').trim();}
+function parseSpec(spec){
+  const out=[];
+  for(const t of spec.split(/[.．、,]/)){
+    const m=t.match(/^(\d+)(?:\*(\d+))?$/);
+    if(!m) return null;
+    out.push({code:m[1],c:m[2]?+m[2]:1});
+  }
+  return out;
+}
+function buyPerson(l){
+  let m=l.match(/^@(.+?)\s+((?:[^\s+@\/]+\+\d+[.．、]?)+)\s*(?:\/(.*))?$/);
+  if(m){
+    const its=[...m[2].matchAll(/([^\s+@\/.．、]+)\+(\d+)/g)].map(x=>({l:x[1],c:+x[2]}));
+    return {name:m[1].trim(),n:its.reduce((a,b)=>a+b.c,0),labels:its};
+  }
+  m=l.match(/^@(.+?)\s*\+\s*(\d+)\s*(?:\/(.*))?$/);
+  if(m){
+    const detail=normalize(m[3]||'').trim();
+    const labels=splitTop(detail).filter(x=>!x.startsWith('(')&&!x.startsWith(')')).map(x=>({l:x,c:1}));
+    return {name:m[1].trim(),n:+m[2],labels,plainLabels:true};
+  }
+  m=l.match(/^@(.+?)\s*[\/／]\s*(\d+(?:\*\d+)?(?:[.．、,]\d+(?:\*\d+)?)*)\s*$/);
+  if(m){
+    const picks=parseSpec(m[2]);
+    if(picks) return {name:m[1].trim(),picks};
+  }
+  return null;
+}
+function runBuy(lines,ov){
+  const all=lines.join('\n');
+  let date=ov, dateNote='';
+  if(!date){
+    const m=all.match(/(\d{1,2})\/(\d{1,2})\s*結單/);
+    if(m) date=m[1]+'/'+m[2];
+    else{
+      const l=lines.find(x=>x.includes('代購'));
+      const mm=l&&l.slice(0,l.indexOf('代購')).match(/(\d{1,2})\/(\d{1,2})/);
+      if(mm) date=mm[1]+'/'+mm[2];
+    }
+  }
+  if(!date){date=today();dateNote=`沒有找到結單日，先用今天（${date}），可在上方「日期」欄修改`;}
+  const marker=/^(?:\((?:zero|one|two|three|four|five|six|seven|eight|nine|\d+)\)|[①-⑩❶-❿➀-➉]|\d+[.、．)])\s*(.+)$/i;
+  const idText='希希日本現地代購'+date;
+  const groups=new Map(), warns=[];
+  let section=null, items=[], cur=null, stop=false;
+  const add=(name,n,labels,plain,disp,price,stock)=>{
+    if(!groups.has(disp)) groups.set(disp,{price,stock,ppl:new Map(),qty:0,labels:new Map()});
+    const g=groups.get(disp);
+    let q=g.ppl.get(name); if(!q){q={n:0,lab:new Map(),plain};g.ppl.set(name,q);}
+    q.n+=n; g.qty+=n;
+    labels.forEach(x=>{bump(q.lab,x.l,x.c);bump(g.labels,x.l,x.c);});
+  };
+  const makeItem=(name,price,stock)=>({name,display:section?section+' '+name:name,price,stock});
+  lines.forEach(raw=>{
+    const l=raw.trim().replace(PAID,'').trim();
+    if(!l||stop) return;
+    if(l.includes('📢')){stop=true;return;}
+    const at=l.indexOf('@');
+    if(at===0){
+      const r=buyPerson(l);
+      if(!r){warns.push('無法判讀：'+raw.trim());return;}
+      if(r.picks){
+        r.picks.forEach(pk=>{
+          const it=items.find(x=>new RegExp('(^|[^0-9])'+pk.code+'$').test(x.name));
+          if(it) add(r.name,pk.c,[],true,it.display,it.price,it.stock);
+          else warns.push(`@${r.name} 的代號 ${pk.code} 找不到對應商品`);
+        });
+        return;
+      }
+      if(!cur){warns.push('找不到這位的商品，先放「（未分類）」：'+raw.trim());cur={display:'（未分類）',price:null};}
+      add(r.name,r.n,r.labels,!!r.plainLabels,cur.display,cur.price);
+      return;
+    }
+    if(at>0&&/[$＄]/.test(l.slice(0,at))){
+      const it=makeItem(cleanProduct(l.slice(0,at)),priceOf(l.slice(0,at)));
+      const pm=l.slice(at).match(/^@(.+?)\s*\+\s*(\d+)\s*$/);
+      const name=pm?pm[1].trim():l.slice(at+1).trim();
+      add(name,pm?+pm[2]:1,[],true,it.display,it.price);
+      cur=it;
+      return;
+    }
+    let mk=l.match(marker);
+    if(mk){
+      const txt=mk[1], pr=priceOf(txt);
+      if(pr!=null){section=null;items=[];cur={display:cleanProduct(txt),price:pr};}
+      else{section=secClean(txt);items=[];cur=null;}
+      return;
+    }
+    mk=l.match(/^(.+?)\s*[$＄]\s*(\d+)\s*(?:[\/／]\s*(\d+))?\s*$/);
+    if(mk){
+      const it=makeItem(mk[1].trim(),+mk[2],mk[3]?+mk[3]:undefined);
+      if(section) items.push(it);
+      cur=it;
+      return;
+    }
+    mk=l.match(/^(.+?)[\/／]\s*1[^\d\s@]*\s*(\d+)\s*$/);
+    if(mk){section=null;items=[];cur={display:cleanProduct(mk[1]),price:+mk[2]};}
+  });
+  const rows=[], res=[idText+' 點貨清單：'];
+  let sum=0, missing=false;
+  groups.forEach((g,k)=>{
+    g.ppl.forEach((q,name)=>{
+      const labs=[...q.lab.entries()];
+      const text=q.plain
+        ? k+(labs.length?' '+labs.map(([a,c])=>c>1?a+'*'+c:a).join('、'):'')
+        : k+' '+labs.map(([a,c])=>a+'x'+c).join('、');
+      if(g.price==null) missing=true;
+      rows.push([date,name,idText,text,g.price==null?'':g.price,q.n,g.price==null?'':g.price*q.n]);
+    });
+    const bd=g.labels.size?`（${[...g.labels].map(([a,c])=>`${a}x${c}`).join('、')}）`:'';
+    res.push(`${k} x${g.qty}${bd}`);
+    sum+=g.qty;
+    if(g.stock!=null&&g.stock!==g.qty) warns.push(`${k} 開單寫 ${g.stock}，實際統計 ${g.qty}`);
+  });
+  res.push(`總件數：${sum}`);
+  if(missing) warns.push('有商品沒有標價（$xxx），單價和總價先留空');
+  return {rows,result:res.join('\n'),warns,dateNote};
+}
+
+/* ---------- 輸出 ---------- */
+function resultSection(text){
+  store.res=text;
+  return `<h2>成果發表</h2><div class="box">${esc(text)}</div><button class="copy" data-k="res">複製成果發表</button>`;
+}
+function sheetSection(rows){
+  const cell=s=>String(s).replace(/[\t\r\n]+/g,' ');
+  store.tsv=rows.map(r=>r.map(cell).join('\t')).join('\n');
+  const tr=rows.map(r=>'<tr>'+r.map(c=>`<td>${esc(c)}</td>`).join('')+'</tr>').join('');
+  return `<h2>Google Sheet 格式</h2>
+    <div class="tw"><table><tr><th>日期</th><th>姓名</th><th>活動名稱</th><th>商品名稱</th><th>單價</th><th>抽數</th><th>總價</th></tr>${tr}</table></div>
+    <button class="copy main" data-k="tsv">複製表格</button>`;
+}
+function render(r){
+  let h='';
+  if(r.dateNote) h+=`<div class="note">${esc(r.dateNote)}</div>`;
+  if(r.warns.length) h+=`<div class="warn"><b>請核對</b><ul>${r.warns.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></div>`;
+  if(r.rows.length){
+    h+=resultSection(r.result);
+    h+=sheetSection(r.rows);
+  }else h+='<div class="warn">沒有找到可統計的資料行（要有「@姓名 +數量/…」的格式）</div>';
+  $('out').innerHTML=h;
+  document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',()=>copy(store[b.dataset.k],b)));
+}
+
+function copy(text,btn){
+  const done=()=>{const o=btn.textContent;btn.textContent='已複製 ✓';setTimeout(()=>{btn.textContent=o;},1500);};
+  const fallback=()=>{
+    const ta=document.createElement('textarea');
+    ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,text.length);
+    try{document.execCommand('copy');}catch(e){}
+    document.body.removeChild(ta);done();
+  };
+  if(navigator.clipboard&&window.isSecureContext) navigator.clipboard.writeText(text).then(done,fallback);
+  else fallback();
+}
+
+function go(){
+  const text=$('src').value.replace(/\r/g,'');
+  if(!text.trim()){$('out').innerHTML='';return;}
+  const lines=text.split('\n');
+  let mode=$('mode').value;
+  if(mode==='auto') mode=(/代購/.test(text)&&!/代抽/.test(text))?'buy':'draw';
+  const ov=$('dateIn').value.trim();
+  render(mode==='buy'?runBuy(lines,ov):runDraw(lines,ov));
+}
+
+$('go').addEventListener('click',go);
+$('clear').addEventListener('click',()=>{$('src').value='';$('dateIn').value='';$('out').innerHTML='';});
+$('src').addEventListener('paste',()=>setTimeout(go,50));
+</script>
+</body>
+</html>
