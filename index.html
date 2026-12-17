@@ -29,6 +29,20 @@
   th,td{border:1px solid #ddd;padding:5px 6px;text-align:left;vertical-align:top;word-break:break-all}
   th{background:#f0eaff;white-space:nowrap}
   .tw{overflow-x:auto}
+  .card+.card{margin-top:16px}
+  .ta{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;font-size:16px;resize:vertical;font-family:inherit}
+  .opts3{display:flex;gap:8px;margin:10px 0;flex-wrap:wrap}
+  .opts3>div{flex:1 1 120px}
+  .opts3>div.wide{flex:2 1 200px}
+  .opts3 label{display:block;font-size:12px;color:#777;margin-bottom:3px}
+  .opts3 input{width:100%;padding:9px;border:1px solid #ccc;border-radius:8px;font-size:16px}
+  .lab{display:block;font-size:12px;color:#777;margin:10px 0 3px}
+  .src{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:#f7f8f8;border:1px solid #ddd;border-radius:8px;margin-top:6px;font-size:14px}
+  .src button{background:#e9eaee;color:#c0392b;padding:4px 10px;white-space:nowrap}
+  .nt{margin-top:14px;padding-top:12px;border-top:1px dashed #ccc}
+  .nh{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
+  .nh .amt{color:#6a45b8;font-weight:600}
+  .gray2{background:#6c757d;color:#fff;margin-top:8px;padding:8px 12px;font-size:13px}
 </style>
 </head>
 <body>
@@ -43,6 +57,29 @@
   </div>
   <div class="btns"><button id="go">立即統計</button><button id="clear" class="gray">清空</button></div>
   <div id="out"></div>
+</div>
+
+<div class="card" id="payCard">
+  <h1>收款通知</h1>
+  <h2 style="margin-top:0">額外貼上記事本整理好的資料</h2>
+  <textarea id="exText" class="ta" style="height:130px" placeholder="貼上整理好的表格（日期／姓名／活動名稱／商品名稱／單價／抽數／總價），或記事本的戰績發表（@姓名 +數量/…）"></textarea>
+  <div class="opts3">
+    <div class="wide"><label>活動名稱（留空＝用貼上的標題）</label><input id="exLabel"></div>
+    <div><label>單價</label><input id="exPrice" inputmode="numeric" placeholder="例如 275"></div>
+    <div><label>日期</label><input id="exDate" placeholder="例如 12/7"></div>
+  </div>
+  <button id="exAdd" class="copy main">加入收款通知</button>
+  <div id="exMsg"></div>
+
+  <h2>通知內容設定</h2>
+  <label class="lab">日期（留空＝自動帶入）</label>
+  <input id="payDate" style="width:100%;padding:9px;border:1px solid #ccc;border-radius:8px;font-size:16px">
+  <label class="lab">開頭（{日期} 會換成上面的日期）</label>
+  <textarea id="payOpen" class="ta" style="height:120px"></textarea>
+  <label class="lab">結尾（可留空）</label>
+  <textarea id="payClose" class="ta" style="height:60px"></textarea>
+
+  <div id="payOut"></div>
 </div>
 
 <script>
@@ -183,35 +220,59 @@ function runDraw(lines,ov){
   const idText='希希現地代抽'+(t.name?' '+t.name:'');
   const headerPrice=lines.map(parsePrice).find(x=>x!=null);
   let price=headerPrice==null?null:headerPrice;
-  const people=new Map(), total=newAgg(), warns=[];
-  let draws=0, noPrice=false;
-  lines.forEach(raw=>{
+  const people=new Map(), total=newAgg(), warns=[], addRows=[], addTally=new Map();
+  const tiers=[];
+  lines.forEach(l=>{
+    const m=l.match(/(\d+)\s*台幣\s*[\/／]\s*局\s*[,，]\s*(\d+)\s*張/);
+    if(m) tiers.push({price:+m[1],cards:+m[2]});
+  });
+  let draws=0, noPrice=false, addon=null;
+  lines.forEach(raw0=>{
+    const raw=raw0.replace(PAID,'').trim();
     const at=raw.indexOf('@');
     if(at<0){
+      const am=raw.match(/^(.+?)\s*[$＄]\s*(\d+)\s*(?:[\/／]\s*\d+)?\s*$/);
+      if(am){addon={name:am[1].trim(),price:+am[2]};return;}
       const p=parsePrice(raw);
       if(p!=null) price=p;
       return;
     }
     const line=raw.slice(at).trim();
+    const am2=line.match(/^@(.+?)\s*\+\s*(\d+)\s*$/);
+    if(am2&&addon){
+      const n=+am2[2];
+      addRows.push([date,am2[1].trim(),idText,addon.name,addon.price,n,addon.price*n]);
+      bump(addTally,addon.name,n);
+      return;
+    }
     const m=line.match(/^@(.+?)\s*\+\s*(\d+)\s*\/(.*)$/);
     if(!m){ if(/\+\s*\d+/.test(line)) warns.push('無法判讀：'+line); return; }
     const name=m[1].trim(), n=+m[2];
-    let detail=normalize(m[3]);
-    detail=detail.replace(/\([^()]*(?:收款|付款)[^()]*\)/g,'').replace(/已?先?(?:收款|付款)/g,'');
+    const detail=normalize(m[3]);
     const toks=splitTop(detail).filter(x=>!x.startsWith('(')&&!x.startsWith(')'));
-    const key=name+'|'+(price==null?'':price);
-    let p=people.get(key); if(!p){p={name,price,agg:newAgg(),n:0};people.set(key,p);}
-    p.n+=n;
+    const tier=tiers.find(t=>t.cards===n);
+    let games=n, unit=price;
+    if(tier){games=1;unit=tier.price;}
+    const key=name+'|'+(unit==null?'':unit);
+    let p=people.get(key); if(!p){p={name,price:unit,agg:newAgg(),n:0,wait:0};people.set(key,p);}
+    p.n+=games;
     let cnt=0;
     toks.forEach(tk=>{cnt+=addToken(p.agg,tk); addToken(total,tk);});
-    if(cnt!==n) warns.push(`@${name} +${n}，但獎項合計 ${cnt}`);
-    if(price==null) noPrice=true;
-    draws+=n;
+    if(tier){ if(!toks.length) p.wait+=1; }
+    else if(cnt!==n) warns.push(`@${name} +${n}，但獎項合計 ${cnt}`);
+    if(unit==null) noPrice=true;
+    if(!(tier&&!toks.length)) draws+=games;
   });
   if(noPrice) warns.push('找不到單價（標題沒有「1抽○○○」），單價和總價先留空');
-  const rows=[...people.values()].map(p=>[date,p.name,idText,fmt(p.agg),p.price==null?'':p.price,p.n,p.price==null?'':p.price*p.n]);
-  const result=`${idText}\n成果發表：\n總抽數：${draws}\n總獎項：${fmt(total)}`;
-  return {rows,result,warns,dateNote};
+  const rows=[...people.values()].map(p=>{
+    let txt=fmt(p.agg);
+    if(p.wait) txt=(txt?txt+'、':'')+'待補抽'+(p.wait>1?'*'+p.wait:'');
+    return [date,p.name,idText,txt,p.price==null?'':p.price,p.n,p.price==null?'':p.price*p.n];
+  }).concat(addRows);
+  const entries=[...people.values()].map(p=>({date,name:p.name,label:idText,price:p.price,qty:p.n})).concat(addRows.map(r=>({date:r[0],name:r[1],label:r[3],price:r[4],qty:r[5]})));
+  let result=`${idText}\n成果發表：\n總抽數：${draws}\n總獎項：${fmt(total)}`;
+  addTally.forEach((c,k)=>{result+=`\n${k}：${c}`;});
+  return {rows,entries,source:idText+'|'+date,result,warns,dateNote};
 }
 
 /* ---------- 代購 ---------- */
@@ -322,7 +383,7 @@ function runBuy(lines,ov){
     mk=l.match(/^(.+?)[\/／]\s*1[^\d\s@]*\s*(\d+)\s*$/);
     if(mk){section=null;items=[];cur={display:cleanProduct(mk[1]),price:+mk[2]};}
   });
-  const rows=[], res=[idText+' 點貨清單：'];
+  const rows=[], entries=[], res=[idText+' 點貨清單：'];
   let sum=0, missing=false;
   groups.forEach((g,k)=>{
     g.ppl.forEach((q,name)=>{
@@ -332,6 +393,7 @@ function runBuy(lines,ov){
         : k+' '+labs.map(([a,c])=>a+'x'+c).join('、');
       if(g.price==null) missing=true;
       rows.push([date,name,idText,text,g.price==null?'':g.price,q.n,g.price==null?'':g.price*q.n]);
+      entries.push({date,name,label:k,price:g.price,qty:q.n});
     });
     const bd=g.labels.size?`（${[...g.labels].map(([a,c])=>`${a}x${c}`).join('、')}）`:'';
     res.push(`${k} x${g.qty}${bd}`);
@@ -340,7 +402,7 @@ function runBuy(lines,ov){
   });
   res.push(`總件數：${sum}`);
   if(missing) warns.push('有商品沒有標價（$xxx），單價和總價先留空');
-  return {rows,result:res.join('\n'),warns,dateNote};
+  return {rows,entries,source:idText,result:res.join('\n'),warns,dateNote};
 }
 
 /* ---------- 輸出 ---------- */
@@ -363,9 +425,12 @@ function render(r){
   if(r.rows.length){
     h+=resultSection(r.result);
     h+=sheetSection(r.rows);
+    h+='<button class="copy" id="addPay">加入收款通知</button>';
   }else h+='<div class="warn">沒有找到可統計的資料行（要有「@姓名 +數量/…」的格式）</div>';
   $('out').innerHTML=h;
-  document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',()=>copy(store[b.dataset.k],b)));
+  $('out').querySelectorAll('.copy[data-k]').forEach(b=>b.addEventListener('click',()=>copy(store[b.dataset.k],b)));
+  const ap=$('addPay');
+  if(ap) ap.addEventListener('click',()=>{addSource(r.source,r.source.replace('|',' '),r.entries);ap.textContent='已加入收款通知 ✓';});
 }
 
 function copy(text,btn){
@@ -390,6 +455,138 @@ function go(){
   const ov=$('dateIn').value.trim();
   render(mode==='buy'?runBuy(lines,ov):runDraw(lines,ov));
 }
+
+/* ---------- 收款通知 ---------- */
+const DEF_OPEN='感謝捧場同樂 🥳～\n這次是{日期}的明細\n以下確認沒問題的話,\n再麻煩line pay或轉帳給我哦！';
+const LINE='————————————';
+let pay={sources:[],open:DEF_OPEN,close:'',date:'',dateEdited:false};
+function savePay(){try{localStorage.setItem('xixi_pay_v1',JSON.stringify(pay));}catch(e){}}
+function loadPay(){
+  try{
+    const o=JSON.parse(localStorage.getItem('xixi_pay_v1')||'null');
+    if(o&&Array.isArray(o.sources)) pay=Object.assign(pay,o);
+  }catch(e){}
+}
+function allEntries(){return pay.sources.flatMap(s=>s.entries);}
+function autoDate(es){
+  const d=[...new Set(es.map(e=>e.date).filter(Boolean))];
+  return d.length?d.join('、'):today();
+}
+function money(n){return n.toLocaleString('en-US');}
+function buildNotices(){
+  const es=allEntries(), people=new Map();
+  es.forEach(e=>{
+    if(!people.has(e.name)) people.set(e.name,new Map());
+    const m=people.get(e.name), k=e.label+'|'+(e.price==null?'':e.price);
+    const cur=m.get(k)||{label:e.label,price:e.price,qty:0};
+    cur.qty+=e.qty; m.set(k,cur);
+  });
+  const date=(pay.dateEdited&&pay.date.trim())?pay.date.trim():autoDate(es);
+  const out=[];
+  people.forEach((m,name)=>{
+    let total=0, missing=false; const body=[];
+    m.forEach(it=>{
+      if(it.price==null){missing=true;body.push(`${it.label}\nx${it.qty}（未填單價）`);return;}
+      const sub=it.price*it.qty; total+=sub;
+      body.push(`${it.label}\n${it.price}*${it.qty} = ${money(sub)}`);
+    });
+    const text=pay.open.replace(/\{日期\}/g,date)+'\n'+LINE+'\n'+body.join('\n\n')+'\n'+LINE+'\n總金額：'+total+(pay.close.trim()?'\n'+pay.close.trim():'');
+    out.push({name,total,text,missing});
+  });
+  return {date,out};
+}
+function addSource(id,label,entries){
+  pay.sources=pay.sources.filter(s=>s.id!==id);
+  pay.sources.push({id,label,entries});
+  savePay(); renderPay();
+}
+function renderPay(skipDate){
+  const {date,out}=buildNotices();
+  if(!skipDate&&!(pay.dateEdited&&pay.date.trim())) $('payDate').value=date;
+  let h='';
+  if(pay.sources.length){
+    h+='<h2>已加入的活動</h2>'+pay.sources.map((s,i)=>`<div class="src"><span>${esc(s.label)}（${s.entries.length}人）</span><button data-rm="${i}">移除</button></div>`).join('');
+    h+='<button class="gray2" id="payClear">全部清除</button>';
+  }
+  if(out.length){
+    h+='<h2>通知</h2>';
+    out.forEach((n,i)=>{
+      store['n'+i]=n.text;
+      h+=`<div class="nt"><div class="nh"><b>${esc(n.name)}</b><span class="amt">${n.total}${n.missing?'（有未填單價）':''}</span></div><div class="box">${esc(n.text)}</div><button class="copy" data-n="${i}">複製通知</button></div>`;
+    });
+  }else h+='<p style="color:#888;font-size:14px;margin-top:14px">還沒有資料。上方統計後按「加入收款通知」，或在這裡貼上記事本整理好的資料。</p>';
+  $('payOut').innerHTML=h;
+  $('payOut').querySelectorAll('[data-n]').forEach(b=>b.addEventListener('click',()=>copy(store['n'+b.dataset.n],b)));
+  $('payOut').querySelectorAll('[data-rm]').forEach(b=>b.addEventListener('click',()=>{pay.sources.splice(+b.dataset.rm,1);savePay();renderPay();}));
+  const pc=$('payClear');
+  if(pc) pc.addEventListener('click',()=>{pay.sources=[];savePay();renderPay();});
+}
+function parseExtra(text,labelIn,priceIn,dateIn){
+  const lines=text.replace(/\r/g,'').split('\n');
+  const trows=[];
+  lines.forEach(l=>{
+    const c=l.split('\t').map(x=>x.trim());
+    if(c.length>=6&&/^\d+(\.\d+)?$/.test(c[4])&&/^\d+$/.test(c[5])) trows.push(c);
+  });
+  if(trows.length){
+    const entries=trows.map(c=>({date:c[0],name:c[1],label:(/代購/.test(c[2])&&c[3])?c[3]:c[2],price:+c[4],qty:+c[5]}));
+    return {table:true,label:[...new Set(entries.map(e=>e.label))].join('、'),price:null,date:'',entries,warns:[]};
+  }
+  let label=labelIn.trim(), date=dateIn.trim();
+  let price=priceIn.trim()&&/^\d+$/.test(priceIn.trim())?+priceIn.trim():null;
+  const warns=[];
+  const skip=/^(戰績發表|成果發表|總抽數|總獎項|終了)/;
+  if(!label||!date){
+    for(const raw of lines){
+      const l=raw.trim();
+      if(!l||l.startsWith('@')||skip.test(l)) continue;
+      if(!date){const dm=l.match(/(\d{1,2})\/(\d{1,2})/);if(dm) date=dm[1]+'/'+dm[2];}
+      if(!label) label=l.replace(/^\d{1,2}\/\d{1,2}\s*(?:[(（][^)）]*[)）])?\s*/,'').replace(/^(?:\p{Regional_Indicator}{2}|CC)*(?:現地代抽|日本現地代購)[-－—:：\s]*/u,'').trim()||l;
+      break;
+    }
+  }
+  if(price==null){
+    for(const l of lines){const p=parsePrice(normalize(l));if(p!=null){price=p;break;}}
+  }
+  const people=new Map();
+  lines.forEach(raw=>{
+    const l=raw.trim();
+    const m=l.match(/^@(.+?)\s*\+\s*(\d+)/);
+    if(m) people.set(m[1].trim(),(people.get(m[1].trim())||0)+(+m[2]));
+  });
+  if(!label) warns.push('找不到活動名稱，請在「活動名稱」填寫');
+  if(price==null) warns.push('找不到單價，請在「單價」填寫');
+  if(!people.size) warns.push('沒有找到「@姓名 +數量/…」的資料行');
+  const entries=[...people.entries()].map(([name,qty])=>({date,name,label,price,qty}));
+  return {label,price,date,entries,warns};
+}
+function exAdd(){
+  const r=parseExtra($('exText').value,$('exLabel').value,$('exPrice').value,$('exDate').value);
+  const msg=$('exMsg');
+  if(r.table){
+    const id='extra|table|'+[...new Set(r.entries.map(e=>e.date+' '+e.label))].join('+');
+    const names=new Set(r.entries.map(e=>e.name)).size;
+    addSource(id,'表格：'+r.label,r.entries);
+    msg.innerHTML=`<div class="note">已加入表格資料 ${r.entries.length} 筆（${names} 人）</div>`;
+    $('exText').value='';$('exLabel').value='';$('exPrice').value='';$('exDate').value='';
+    return;
+  }
+  if(!r.entries.length||!r.label||r.price==null){
+    msg.innerHTML=`<div class="warn"><b>請補充</b><ul>${r.warns.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></div>`;
+    return;
+  }
+  addSource('extra|'+r.label+'|'+r.date,r.label+(r.date?' '+r.date:'')+'（貼上）',r.entries);
+  msg.innerHTML=`<div class="note">已加入「${esc(r.label)}」${r.entries.length} 人，單價 ${r.price}</div>`;
+  $('exText').value='';$('exLabel').value='';$('exPrice').value='';$('exDate').value='';
+}
+$('exAdd').addEventListener('click',exAdd);
+$('payDate').addEventListener('input',e=>{pay.date=e.target.value;pay.dateEdited=e.target.value.trim()!=='';savePay();renderPay(true);});
+$('payOpen').addEventListener('input',e=>{pay.open=e.target.value;savePay();renderPay(true);});
+$('payClose').addEventListener('input',e=>{pay.close=e.target.value;savePay();renderPay(true);});
+loadPay();
+$('payOpen').value=pay.open;$('payClose').value=pay.close;
+if(pay.dateEdited) $('payDate').value=pay.date;
+renderPay();
 
 $('go').addEventListener('click',go);
 $('clear').addEventListener('click',()=>{$('src').value='';$('dateIn').value='';$('out').innerHTML='';});
